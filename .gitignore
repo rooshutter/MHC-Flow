@@ -8,3 +8,4 @@ data/
 scratch/
 safe_rot_to_quat.py
 test_quat.py
+jobs/

@@ -122,12 +122,13 @@ class GCL(nn.Module):
 class EquivariantUpdate(nn.Module):
     def __init__(self, hidden_nf, normalization_factor, aggregation_method,
                  edges_in_d=1, act_fn=nn.SiLU(), tanh=False, coords_range=10.0,
-                 reflection_equiv=True, variational=True, ba=False):
+                 reflection_equiv=True, variational=True, ba=False, ba_residual=False):
         super(EquivariantUpdate, self).__init__()
         self.tanh = tanh
         self.coords_range = coords_range
         self.reflection_equiv = reflection_equiv
         self.ba = ba
+        self.ba_residual = ba_residual
         input_edge = hidden_nf * 2 + edges_in_d
         input_rot = hidden_nf * 2 + 1 + edges_in_d 
         self.variational = variational
@@ -184,6 +185,9 @@ class EquivariantUpdate(nn.Module):
                 torch.nn.ReLU(),
                 torch.nn.Linear(64, 1),
             )
+            if self.ba_residual:
+                self.ba_edge_proj = nn.Linear(64, hidden_nf, bias=False)
+                nn.init.zeros_(self.ba_edge_proj.weight)
 
     def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
                               missing_keys, unexpected_keys, error_msgs):
@@ -197,6 +201,10 @@ class EquivariantUpdate(nn.Module):
                     torch.nn.ReLU(),
                     torch.nn.Linear(64, 64),
                 ).to(checkpoint_weight.device)
+        if self.ba and self.ba_residual:
+            projection_key = prefix + 'ba_edge_proj.weight'
+            if projection_key not in state_dict:
+                state_dict[projection_key] = torch.zeros_like(self.ba_edge_proj.weight)
         super(EquivariantUpdate, self)._load_from_state_dict(
             state_dict, prefix, local_metadata, strict,
             missing_keys, unexpected_keys, error_msgs
@@ -365,7 +373,12 @@ class EquivariantUpdate(nn.Module):
                                    normalization_factor=self.normalization_factor,
                                    aggregation_method=self.aggregation_method)
 
-        combined = torch.cat([h, agg], dim=1) 
+        if self.ba_residual:
+            edge_update = self.ba_edge_proj(F.layer_norm(agg, (agg.shape[-1],)))
+            refined = h + edge_update
+        else:
+            refined = h
+        combined = torch.cat([refined, agg], dim=1)
         ba = self.ba2_mlp(combined)  
 
         return ba
@@ -410,7 +423,8 @@ class EquivariantUpdate(nn.Module):
 class EquivariantBlock(nn.Module):
     def __init__(self, hidden_nf, edge_feat_nf=2, device='cpu', act_fn=nn.SiLU(), n_layers=2, attention=True,
                  norm_diff=True, tanh=False, coords_range=15, norm_constant=1, sin_embedding=None,
-                 normalization_factor=100, aggregation_method='sum', reflection_equiv=True, variational=True, ba=False):
+                 normalization_factor=100, aggregation_method='sum', reflection_equiv=True, variational=True, ba=False,
+                 ba_residual=False):
         super(EquivariantBlock, self).__init__()
         self.hidden_nf = hidden_nf
         self.device = device
@@ -424,6 +438,7 @@ class EquivariantBlock(nn.Module):
         self.reflection_equiv = reflection_equiv
         self.variational = variational
         self.ba = ba
+        self.ba_residual = ba_residual
 
         for i in range(0, n_layers):
             self.add_module("gcl_%d" % i, GCL(self.hidden_nf, self.hidden_nf, self.hidden_nf, edges_in_d=edge_feat_nf,
@@ -436,7 +451,8 @@ class EquivariantBlock(nn.Module):
                                                        aggregation_method=self.aggregation_method,
                                                        reflection_equiv=self.reflection_equiv,
                                                        variational=self.variational,
-                                                       ba=self.ba))
+                                                       ba=self.ba,
+                                                       ba_residual=self.ba_residual))
         self.to(self.device)
 
     def forward(self, h, rot, x, angles, edge_index, node_mask=None, edge_mask=None,
@@ -467,7 +483,8 @@ class EquivariantBlock(nn.Module):
 class EGNN_all_atom(nn.Module):
     def __init__(self, in_node_nf, in_edge_nf, hidden_nf, device='cpu', act_fn=nn.SiLU(), n_layers=3, attention=False,
                  norm_diff=True, out_node_nf=None, tanh=False, coords_range=15, norm_constant=1, inv_sublayers=2,
-                 sin_embedding=False, normalization_factor=100, aggregation_method='sum', reflection_equiv=True, edge_sin_attr=False, all_atom=False, variational=True, ba=False):
+                 sin_embedding=False, normalization_factor=100, aggregation_method='sum', reflection_equiv=True, edge_sin_attr=False,
+                 all_atom=False, variational=True, ba=False, ba_residual=False):
         super(EGNN_all_atom, self).__init__()
         if out_node_nf is None:
             out_node_nf = in_node_nf
@@ -483,6 +500,7 @@ class EGNN_all_atom(nn.Module):
         self.all_atom = all_atom
         self.variational = variational
         self.ba = ba
+        self.ba_residual = ba_residual
 
         if sin_embedding:
             self.sin_embedding = SinusoidsEmbeddingNew()
@@ -506,7 +524,8 @@ class EGNN_all_atom(nn.Module):
                                                                aggregation_method=self.aggregation_method,
                                                                reflection_equiv=self.reflection_equiv,
                                                                variational=self.variational,
-                                                               ba=self.ba))
+                                                               ba=self.ba,
+                                                               ba_residual=self.ba_residual))
         self.to(self.device)
 
     def forward(self, h, x, edge_index, node_mask=None, edge_mask=None, update_coords_mask=None,

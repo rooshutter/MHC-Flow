@@ -48,6 +48,7 @@ class Structure_Prediction_Model(pl.LightningModule):
             solver: str = "euler",
             ba: bool = False,
             use_quat: bool = False,
+            residual: bool = False,
     ):
         """
         Parameters:
@@ -97,6 +98,7 @@ class Structure_Prediction_Model(pl.LightningModule):
             variational,
             ba=ba,
             use_quat=use_quat,
+            residual=residual,
         )
 
         self.model = frameworks[generative_model](
@@ -126,6 +128,11 @@ class Structure_Prediction_Model(pl.LightningModule):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.all_atom = all_atom
+        self.use_persistent_workers = (
+            self.num_workers > 0
+            and self.dataset == 'pmhc_8K_xray'
+            and self.all_atom
+        )
         self.run_name = run_name
         self.last_saved_epoch = -1
 
@@ -163,19 +170,22 @@ class Structure_Prediction_Model(pl.LightningModule):
         return DataLoader(self.train_dataset, self.batch_size, shuffle=True,
                           num_workers=self.num_workers,
                           collate_fn=self.train_dataset.collate_fn,
-                          pin_memory=True)
+                          pin_memory=True,
+                          persistent_workers=self.use_persistent_workers)
 
     def val_dataloader(self):
         return DataLoader(self.val_dataset, self.batch_size, shuffle=False,
                           num_workers=self.num_workers,
                           collate_fn=self.val_dataset.collate_fn,
-                          pin_memory=True)
+                          pin_memory=True,
+                          persistent_workers=self.use_persistent_workers)
 
     def test_dataloader(self):
         return DataLoader(self.test_dataset, self.batch_size, shuffle=False,
                           num_workers=self.num_workers,
                           collate_fn=self.test_dataset.collate_fn,
-                          pin_memory=True)
+                          pin_memory=True,
+                          persistent_workers=self.use_persistent_workers)
     
     def get_molecule_and_protein(self, data):
         '''

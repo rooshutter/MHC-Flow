@@ -681,6 +681,8 @@ class PDB_Dataset_swift(Dataset):
         # entry_sources maps each index to (hdf5_path, entry_name)
         self.entry_sources = []
         self.entry_names = []
+        self._hdf5_files = {}
+        self._hdf5_pid = os.getpid()
 
         if split == 'test' and path is not None:
             self.hdf5_path = os.path.join(datadir, f'{path}.hdf5')
@@ -738,6 +740,24 @@ class PDB_Dataset_swift(Dataset):
     def __len__(self) -> int:
         return len(self.entry_names)
 
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["_hdf5_files"] = {}
+        state["_hdf5_pid"] = None
+        return state
+
+    def _get_hdf5_file(self, hdf5_path):
+        pid = os.getpid()
+        if self._hdf5_pid != pid:
+            self._hdf5_files = {}
+            self._hdf5_pid = pid
+
+        hdf5_file = self._hdf5_files.get(hdf5_path)
+        if hdf5_file is None:
+            hdf5_file = h5py.File(hdf5_path, 'r')
+            self._hdf5_files[hdf5_path] = hdf5_file
+        return hdf5_file
+
     def __getitem__(self, index: int) -> Dict[str, torch.Tensor]:
         return self.get_entry(index)
 
@@ -748,94 +768,94 @@ class PDB_Dataset_swift(Dataset):
         hdf5_path, entry_name = self.entry_sources[index]
         data = {}
 
-        with h5py.File(hdf5_path, 'r') as f5:
-            group = f5[entry_name]
-            
-            restypes = ["A","R","N","D","C","Q","E","G","H","I","L","K","M","F","P","S","T","W","Y","V"]
-            
-            # --- 1. Load Peptide Data ---
-            pep_group = group['peptide']
-            peptide_coords = torch.tensor(np.array(pep_group['atom14_gt_positions']), dtype=torch.float32)
-            peptide_aatype = torch.tensor(pep_group['aatype'][:], dtype=torch.long)
-            peptide_seq = [restypes[i] for i in peptide_aatype]
-            peptide_onehot = one_hot_encode_sequence(peptide_seq)
-            
-            peptide_len = peptide_coords.shape[0]
-            peptide_mask = torch.ones(peptide_len, dtype=torch.bool)
-            
-            peptide_torsion_angles = torch.tensor(np.array(pep_group['torsion_angles_sin_cos']), dtype=torch.float32)
-            peptide_backbone_rigid_tensor = torch.tensor(np.array(pep_group["rigidgroups_gt_frames"][..., 0, :, :]), dtype=torch.float32)
+        f5 = self._get_hdf5_file(hdf5_path)
+        group = f5[entry_name]
 
-            # Extra features for compatibility
-            peptide_atom14_gt_exists = torch.tensor(
-                np.array([restype_atom14_mask[i] for i in peptide_aatype.tolist()]),
-                dtype=torch.bool,
-            )
-            peptide_atom14_alt_gt_positions = torch.tensor(
-                np.array(pep_group.get("atom14_alt_gt_positions", np.zeros_like(pep_group['atom14_gt_positions']))), 
-                dtype=torch.float32,
-            )
-            peptide_alt_torsion_angles_sin_cos = torch.tensor(
-                np.array(pep_group.get("alt_torsion_angles_sin_cos", np.zeros_like(pep_group['torsion_angles_sin_cos']))), 
-                dtype=torch.float32,
-            )
-            
-            torsion_angles_mask = torch.ones((peptide_len, 7))
-            torsion_angles_mask[:, 3:] = torch.tensor([chi_angles_mask[i] for i in peptide_aatype])
-            
-            # --- 2. Load Protein Data ---
-            pro_group = group['protein']
-            protein_coords = torch.tensor(np.array(pro_group['atom14_gt_positions']), dtype=torch.float32)
-            protein_aatype = torch.tensor(pro_group['aatype'][:], dtype=torch.long)
-            protein_seq = [restypes[i] for i in protein_aatype]
-            protein_onehot = one_hot_encode_sequence(protein_seq)
-            
-            protein_len = protein_coords.shape[0]
-            protein_mask = torch.ones(protein_len, dtype=torch.bool)
-            
-            protein_backbone_rigid_tensor = torch.tensor(np.array(pro_group["rigidgroups_gt_frames"][..., 0, :, :]), dtype=torch.float32)
+        restypes = ["A","R","N","D","C","Q","E","G","H","I","L","K","M","F","P","S","T","W","Y","V"]
 
-            # --- 3. Package Data ---
-            data['graph_name'] = entry_name
-            data['peptide_idx'] = peptide_mask
-            data['peptide_positions'] = peptide_coords
-            data['peptide_features'] = peptide_onehot
-            data['num_peptide_residues'] = peptide_len
-            data['pos_in_seq'] = torch.arange(peptide_len) + 1
-            
-            data['protein_pocket_idx'] = protein_mask
-            data['protein_pocket_positions'] = protein_coords
-            data['protein_pocket_features'] = protein_onehot
-            data['num_protein_pocket_residues'] = protein_len
-            
-            data['peptide_torsion_angles_sin_cos'] = peptide_torsion_angles
-            data['peptide_backbone_rigid_tensor'] = peptide_backbone_rigid_tensor
-            data['protein_backbone_rigid_tensor'] = protein_backbone_rigid_tensor
-            
-            data['peptide_aatype'] = peptide_aatype
-            data['protein_aatype'] = protein_aatype
-            
-            data["peptide_atom14_gt_exists"] = peptide_atom14_gt_exists
-            data["peptide_atom14_alt_gt_positions"] = peptide_atom14_alt_gt_positions
-            data["peptide_alt_torsion_angles_sin_cos"] = peptide_alt_torsion_angles_sin_cos
-            data["peptide_torsion_angles_mask"] = torsion_angles_mask
-            
-            data['peptide_cross_residues_mask'] = torch.tensor([True] * peptide_len, dtype=torch.bool)
-            data['protein_cross_residues_mask'] = torch.tensor(np.array(pro_group.get("cross_residues_mask", np.ones(protein_len, dtype=bool))))
-            
-            if 'affinity' in group:
-                data['affinity'] = torch.tensor(np.array(group['affinity']), dtype=torch.float32)
+        # --- 1. Load Peptide Data ---
+        pep_group = group['peptide']
+        peptide_coords = torch.tensor(np.array(pep_group['atom14_gt_positions']), dtype=torch.float32)
+        peptide_aatype = torch.tensor(pep_group['aatype'][:], dtype=torch.long)
+        peptide_seq = [restypes[i] for i in peptide_aatype]
+        peptide_onehot = one_hot_encode_sequence(peptide_seq)
 
-            # BA mask: True if this entry has a real binding affinity score (Pandora/BA- entries),
-            # False for X-ray entries which have a dummy affinity of 1.0
-            data['ba_mask'] = torch.tensor(entry_name.startswith('BA-'), dtype=torch.bool)
+        peptide_len = peptide_coords.shape[0]
+        peptide_mask = torch.ones(peptide_len, dtype=torch.bool)
 
-            # Residue Index (SwiftMHC style)
-            pep_max_len = 14 # Default for peptide
-            pro_max_len = 180 # Default for protein
-            
-            data["peptide_residue_index"] = torch.arange(0, peptide_len, 1, dtype=torch.long)
-            data["protein_residue_index"] = torch.arange(pep_max_len + 3, pep_max_len + 3 + protein_len, 1, dtype=torch.long)
+        peptide_torsion_angles = torch.tensor(np.array(pep_group['torsion_angles_sin_cos']), dtype=torch.float32)
+        peptide_backbone_rigid_tensor = torch.tensor(np.array(pep_group["rigidgroups_gt_frames"][..., 0, :, :]), dtype=torch.float32)
+
+        # Extra features for compatibility
+        peptide_atom14_gt_exists = torch.tensor(
+            np.array([restype_atom14_mask[i] for i in peptide_aatype.tolist()]),
+            dtype=torch.bool,
+        )
+        peptide_atom14_alt_gt_positions = torch.tensor(
+            np.array(pep_group.get("atom14_alt_gt_positions", np.zeros_like(pep_group['atom14_gt_positions']))),
+            dtype=torch.float32,
+        )
+        peptide_alt_torsion_angles_sin_cos = torch.tensor(
+            np.array(pep_group.get("alt_torsion_angles_sin_cos", np.zeros_like(pep_group['torsion_angles_sin_cos']))),
+            dtype=torch.float32,
+        )
+
+        torsion_angles_mask = torch.ones((peptide_len, 7))
+        torsion_angles_mask[:, 3:] = torch.tensor([chi_angles_mask[i] for i in peptide_aatype])
+
+        # --- 2. Load Protein Data ---
+        pro_group = group['protein']
+        protein_coords = torch.tensor(np.array(pro_group['atom14_gt_positions']), dtype=torch.float32)
+        protein_aatype = torch.tensor(pro_group['aatype'][:], dtype=torch.long)
+        protein_seq = [restypes[i] for i in protein_aatype]
+        protein_onehot = one_hot_encode_sequence(protein_seq)
+
+        protein_len = protein_coords.shape[0]
+        protein_mask = torch.ones(protein_len, dtype=torch.bool)
+
+        protein_backbone_rigid_tensor = torch.tensor(np.array(pro_group["rigidgroups_gt_frames"][..., 0, :, :]), dtype=torch.float32)
+
+        # --- 3. Package Data ---
+        data['graph_name'] = entry_name
+        data['peptide_idx'] = peptide_mask
+        data['peptide_positions'] = peptide_coords
+        data['peptide_features'] = peptide_onehot
+        data['num_peptide_residues'] = peptide_len
+        data['pos_in_seq'] = torch.arange(peptide_len) + 1
+
+        data['protein_pocket_idx'] = protein_mask
+        data['protein_pocket_positions'] = protein_coords
+        data['protein_pocket_features'] = protein_onehot
+        data['num_protein_pocket_residues'] = protein_len
+
+        data['peptide_torsion_angles_sin_cos'] = peptide_torsion_angles
+        data['peptide_backbone_rigid_tensor'] = peptide_backbone_rigid_tensor
+        data['protein_backbone_rigid_tensor'] = protein_backbone_rigid_tensor
+
+        data['peptide_aatype'] = peptide_aatype
+        data['protein_aatype'] = protein_aatype
+
+        data["peptide_atom14_gt_exists"] = peptide_atom14_gt_exists
+        data["peptide_atom14_alt_gt_positions"] = peptide_atom14_alt_gt_positions
+        data["peptide_alt_torsion_angles_sin_cos"] = peptide_alt_torsion_angles_sin_cos
+        data["peptide_torsion_angles_mask"] = torsion_angles_mask
+
+        data['peptide_cross_residues_mask'] = torch.tensor([True] * peptide_len, dtype=torch.bool)
+        data['protein_cross_residues_mask'] = torch.tensor(np.array(pro_group.get("cross_residues_mask", np.ones(protein_len, dtype=bool))))
+
+        if 'affinity' in group:
+            data['affinity'] = torch.tensor(np.array(group['affinity']), dtype=torch.float32)
+
+        # BA mask: True if this entry has a real binding affinity score (Pandora/BA- entries),
+        # False for X-ray entries which have a dummy affinity of 1.0
+        data['ba_mask'] = torch.tensor(entry_name.startswith('BA-'), dtype=torch.bool)
+
+        # Residue Index (SwiftMHC style)
+        pep_max_len = 14 # Default for peptide
+        pro_max_len = 180 # Default for protein
+
+        data["peptide_residue_index"] = torch.arange(0, peptide_len, 1, dtype=torch.long)
+        data["protein_residue_index"] = torch.arange(pep_max_len + 3, pep_max_len + 3 + protein_len, 1, dtype=torch.long)
 
         return data
 

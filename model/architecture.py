@@ -32,6 +32,7 @@ class NN_Model(nn.Module):
             variational: bool = False,
             ba: bool = False,
             use_quat: bool = False,
+            residual: bool = False,
     ):
         
         """
@@ -56,6 +57,7 @@ class NN_Model(nn.Module):
         self.variational = variational
         self.ba = ba
         self.use_quat = use_quat
+        self.ba_residual = residual
         self.x_dim = 3
         self.rot_dim = 4 if use_quat else 9
         self.angle_dim = 14
@@ -131,7 +133,8 @@ class NN_Model(nn.Module):
                                  inv_sublayers=network_params.inv_sublayers, sin_embedding=network_params.sin_embedding,
                                  normalization_factor=network_params.normalization_factor,
                                  aggregation_method=network_params.aggregation_method,
-                                 reflection_equiv=network_params.reflection_equivariant, all_atom=self.all_atom, variational=self.variational, ba=self.ba) 
+                                 reflection_equiv=network_params.reflection_equivariant, all_atom=self.all_atom, variational=self.variational, ba=self.ba,
+                                 ba_residual=self.ba_residual)
                 else:
                     self.egnn = EGNN(in_node_nf=self.joint_dim, in_edge_nf=self.edge_embedding_dim,
                                     hidden_nf=self.hidden_dim, device=device, act_fn=self.act_fn,

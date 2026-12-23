@@ -61,6 +61,7 @@ if __name__ == "__main__":
                 solver=args.solver,
                 ba=args.ba,
                 use_quat=getattr(args, 'use_quat', False),
+                residual=getattr(args, 'residual', False),
     )
 
     # wandb logger

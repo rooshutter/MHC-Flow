@@ -1,7 +1,7 @@
 # Logging Traing only
-logdir: "./checkpoints/fold_1_flow_e_100" 
-project: 'Structur_prediction_Experiments'
-run_name: 'pmhc_8K_xray_fm_e_100'
+logdir: "./checkpoints/fold_1_flow_e_100_residual_b_128_fast" 
+project: 'MHC-Flow'
+run_name: 'flow_8K_e_100_residual_b_128_fast'
 entity: 'roos-hutter-university-of-amsterdam' #'neuro-ai-scientist'
 
 resume: False 
@@ -11,15 +11,16 @@ num_epochs: 100 #1000 # TODO: early stopping?? -> prevent overfitting
 device: 'cuda'
 gpus: 1
 
-batch_size: 16
+batch_size: 128
 lr: 2.0e-4 
 num_workers: 4
 all_atom: True
-wandb_log: False
+wandb_log: True
 variational: True
 solver: "loop"
 ba: True
 use_quat: False
+residual: True
  
 # Task
 task_params:
